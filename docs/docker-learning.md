@@ -812,3 +812,59 @@ The Dockerfile described how to prepare the environment. `docker build` turned t
 - [x] Learned what curl does and why it can be useful in CI.
 - [x] Built the `my-ubuntu:v1` image.
 - [x] Started a container from the custom image and verified curl was installed.
+- [x] Observed Docker build-cache behavior across repeated builds.
+- [x] Compared the condensed build progress display with plain build logs.
+
+## 19. Docker build layers and cache
+
+We added another instruction to the Dockerfile:
+
+```dockerfile
+RUN echo "Learning Docker layers and caching"
+```
+
+`echo` prints the supplied text to standard output. Because this is a `RUN` instruction, Docker executes it while building the image, not when a container starts.
+
+### What we observed
+
+On the first rebuild after adding the instruction, the output included:
+
+```text
+[2/3] RUN apt-get update && apt-get install -y curl   CACHED
+[3/3] RUN echo "Learning Docker layers and caching"
+```
+
+The package-install step was reused from cache, while the new `echo` step executed. On the next identical build, both steps were marked `CACHED`.
+
+This demonstrates that Docker can reuse the result of a previous build step when the instruction and its relevant inputs have not changed. Reusing cached results makes repeated builds faster. If an earlier instruction or relevant input changes, that step and later dependent steps may need to run again.
+
+### Why didn't the text appear in the build output?
+
+The default BuildKit progress display is a condensed, interactive summary. It showed that the `RUN echo ...` instruction executed, but it did not visibly show the command's printed text in the summary.
+
+To display detailed plain-text build logs, we ran:
+
+```bash
+docker build --no-cache --progress=plain -t my-ubuntu:v3 .
+```
+
+Command breakdown:
+
+- `--no-cache`: do not reuse cached build results for this build.
+- `--progress=plain`: use plain-text progress output, making command output easier to inspect.
+- `-t my-ubuntu:v3`: tag the image as `my-ubuntu:v3`.
+- `.`: use the current directory as the build context.
+
+With plain progress output, the text `Learning Docker layers and caching` appeared in the build logs. The `--no-cache` option makes the build steps run again; it is useful for this demonstration, but is not something to add to every normal build because it removes the speed benefit of the cache.
+
+### Build-time output vs container-startup output
+
+- `RUN echo "..."` prints while Docker is building the image.
+- `CMD [...]` defines the default command that runs when a container starts.
+
+For example, a `CMD` that runs `echo` would print when the container starts, which is a different lifecycle stage from a Dockerfile `RUN` instruction.
+
+### A note about Dockerfile instructions and layers
+
+`FROM` selects the base image. `RUN` executes commands during the build and normally creates a filesystem layer containing the changes made by those commands. `CMD` sets image startup configuration; it does not install software or create a filesystem change. BuildKit can cache build steps, but not every Dockerfile instruction corresponds to a new filesystem layer.
+
