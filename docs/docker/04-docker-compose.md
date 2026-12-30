@@ -1,170 +1,207 @@
-# Docker Compose
+# Docker Compose: PostgreSQL and Persistent Volumes
 
-## 19. Docker Compose: First Redis Service
+This section extends the Docker Compose exercise by adding PostgreSQL to the existing Redis service and configuring persistent storage for PostgreSQL.
 
-Docker Compose is a tool for defining and managing application services using a YAML configuration file. It is especially useful when an application needs multiple related containers, such as an API, PostgreSQL, and Redis. Compose can also manage a single service.
+## 1. Add PostgreSQL to the Compose project
 
-### Docker Compose vs individual Docker commands
-
-- `docker run` creates and starts an individual container from an image.
-- `docker compose up` reads a Compose configuration and creates/starts the services described in it.
-- A Compose file does not itself build an image. It can refer to an existing image with `image:` or define a build using `build:`.
-- `docker compose ps` lists the services/containers belonging to the Compose project; it does not create containers.
-
-Check the installed Compose version with:
-
-```bash
-docker compose version
-```
-
-Here, `compose` is a Docker CLI subcommand and `version` is a subcommand understood by Compose. This differs from `docker --version`, where `--version` is a global Docker CLI option.
-
-### YAML basics
-
-Compose configuration is written in YAML, a human-readable format for structured data. Indentation expresses hierarchy, so use consistent spaces (commonly two spaces per level) and avoid tabs.
-
-Example:
+We used the official PostgreSQL image `postgres:15.20-trixie`.
 
 ```yaml
-services:
-  redis:
-    image: redis:8-alpine
+postgres:
+  image: postgres:15.20-trixie
+  container_name: compose-postgres
+  ports:
+    - "5432:5432"
+  environment:
+    POSTGRES_USER: appuser
+    POSTGRES_PASSWORD: devpassword
+    POSTGRES_DB: appdb
 ```
 
-- `services` contains the service definitions.
-- `redis` is the service name.
-- `image` identifies the image used for the service.
-- A dash (`-`) introduces an item in a YAML list, such as the entries under `ports`.
+- `POSTGRES_USER` sets the initial database superuser name.
+- `POSTGRES_PASSWORD` sets that user's password. The image requires a password by default unless an alternative authentication configuration is explicitly selected.
+- `POSTGRES_DB` sets the initial database name.
+- Host port `5432` maps to container port `5432`.
 
-### Our first `compose.yaml`
-
-We created `docker/compose-demo/compose.yaml`:
-
-```yaml
-services:
-  redis:
-    image: redis:8-alpine
-    container_name: compose-redis
-    ports:
-      - "6380:6379"
-```
-
-What each field means:
-
-- `services`: begins the list of services managed by this Compose project.
-- `redis`: the Compose service name. Other containers on the same Compose network can use this name to reach the service.
-- `image: redis:8-alpine`: use the Redis 8 Alpine image. This references an image; it does not build one from the Compose file.
-- `container_name: compose-redis`: assigns an explicit container name.
-- `ports`: declares port publishing.
-- `"6380:6379"`: maps host port `6380` to container port `6379` over TCP. The host port was chosen to avoid colliding with a service already using host port `6379`.
-
-The quotes around the port mapping make it an unambiguous YAML string. The `ports` value is a list, which is why each mapping begins with a dash.
-
-### Validate the Compose file
-
-We ran:
+## 2. Validate and start the services
 
 ```bash
 docker compose config
+docker compose up -d
+docker compose ps
 ```
 
-This parses and validates the Compose configuration and displays the resolved configuration. It does not start containers.
+`docker compose config` validates and displays the resolved configuration; it does not start containers.
 
-The output included a default network named `compose-demo_default`. Compose creates a project-scoped default network when services need one and no custom network configuration overrides it. Services attached to that network can discover each other by service name.
+In `docker compose up -d`, `up` creates and starts the services, while `-d` means detached mode: the containers run in the background and the terminal prompt returns.
 
-The short port mapping:
+## 3. Connect to PostgreSQL
+
+We connected using PostgreSQL's command-line client, `psql`, inside the running container:
+
+```bash
+docker exec -it compose-postgres psql -U appuser -d appdb
+```
+
+- `docker exec` runs a command inside an existing container.
+- `-i` keeps standard input open; `-t` allocates a terminal.
+- `compose-postgres` is the container name.
+- `psql` is PostgreSQL's command-line client.
+- `-U appuser` selects the database user.
+- `-d appdb` selects the database.
+
+Inside `psql`, we verified the connection:
+
+```sql
+SELECT current_user, current_database();
+```
+
+Exit `psql` with `\q`.
+
+## 4. Find the correct PostgreSQL data directory
+
+A container can be removed and recreated. Data stored only in its writable container layer does not automatically survive container removal. Database files need persistent storage whose lifecycle is independent of the container.
+
+The official PostgreSQL Docker image documentation identifies the data directory in its `PGDATA` section:
+
+- PostgreSQL 17 and earlier use `/var/lib/postgresql/data`.
+- PostgreSQL 18 and newer use a version-specific data directory, such as `/var/lib/postgresql/18/docker`, and have a changed volume layout.
+
+This project uses `postgres:15.20-trixie`, so the correct mount target is:
+
+```text
+/var/lib/postgresql/data
+```
+
+Reference: [Official PostgreSQL Docker image documentation](https://hub.docker.com/_/postgres), especially the `PGDATA` section.
+
+## 5. Configure a named volume in Compose
+
+The PostgreSQL service includes this mount:
 
 ```yaml
-ports:
-  - "6380:6379"
+services:
+  postgres:
+    image: postgres:15.20-trixie
+    container_name: compose-postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: appuser
+      POSTGRES_PASSWORD: devpassword
+      POSTGRES_DB: appdb
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+volumes:
+  postgres_data:
 ```
 
-was expanded in the resolved output into fields including `target: 6379`, `published: "6380"`, and `protocol: tcp`.
+There are two related parts:
 
-### Start the service and inspect it
+- `postgres_data` under the service's `volumes` list is the **source**: the named Docker volume to attach.
+- `/var/lib/postgresql/data` is the **target**: the directory inside the PostgreSQL container where database files are stored.
+- The top-level `volumes: postgres_data:` declaration tells Compose that this project uses a named volume called `postgres_data`.
 
-We started the service with:
+Compose prefixes the project name to the actual Docker volume name. With project name `compose-demo`, the resolved volume name was:
+
+```text
+compose-demo_postgres_data
+```
+
+The resolved `docker compose config` output showed `source: postgres_data`, `target: /var/lib/postgresql/data`, and the top-level volume name `compose-demo_postgres_data`.
+
+## 6. Verify the volume
+
+```bash
+docker volume ls
+docker volume inspect compose-demo_postgres_data
+```
+
+`docker volume ls` lists Docker volumes. `docker volume inspect` displays details about the selected volume.
+
+To verify the container's mount configuration:
+
+```bash
+docker inspect compose-postgres
+```
+
+Look for the `Mounts` section. It should show the named volume mounted at `/var/lib/postgresql/data`.
+
+## 7. Test persistence by recreating the container
+
+We tested actual database data rather than relying only on the volume configuration.
+
+Connect to PostgreSQL:
+
+```bash
+docker exec -it compose-postgres psql -U appuser -d appdb
+```
+
+Create a table and insert a test row:
+
+```sql
+CREATE TABLE volume_test (
+    id SERIAL PRIMARY KEY,
+    message TEXT
+);
+
+INSERT INTO volume_test (message)
+VALUES ('My data should survive container recreation');
+
+SELECT * FROM volume_test;
+```
+
+The query returned the inserted row. Exit `psql` with `\q`.
+
+Remove the Compose containers and network:
+
+```bash
+docker compose down
+```
+
+**Important:** We deliberately did not use `-v`. By default, `docker compose down` does not remove named volumes.
+
+Start the services again:
 
 ```bash
 docker compose up -d
 ```
 
-- `up` creates and starts the services described by the Compose file. It pulls an image if it is not available locally and needs to be fetched.
-- `-d` means detached mode: containers run in the background and the terminal prompt returns.
-
-The output confirmed that Compose created the `compose-demo_default` network and started the `compose-redis` container.
-
-Then we ran:
+Reconnect and query the table:
 
 ```bash
-docker compose ps
+docker exec -it compose-postgres psql -U appuser -d appdb
 ```
 
-This listed the Compose service and showed it was `Up`. The port display `0.0.0.0:6380->6379/tcp` indicated that host IPv4 interfaces were publishing port `6380` to container port `6379`; `[::]:6380` represented the IPv6 binding.
-
-Redis is not an HTTP web server. Opening `http://localhost:6380` in a browser does not provide a normal webpage because Redis speaks its own protocol (RESP), not HTTP. Port publishing makes a service port reachable; it does not turn the service into a website.
-
-### Test Redis from a temporary client container
-
-While the Compose Redis service was running, we ran:
-
-```bash
-docker run -it --rm --network compose-demo_default redis:8-alpine redis-cli -h redis
+```sql
+SELECT * FROM volume_test;
 ```
 
-Command breakdown:
+The original row was still present after the PostgreSQL container had been removed and recreated.
 
-- `docker run`: creates and starts a container from an image.
-- `-it`: keeps standard input open and allocates a terminal for interactive use.
-- `--rm`: removes this temporary client container when it exits.
-- `--network compose-demo_default`: attaches the temporary container to the same Docker network as the Compose Redis service.
-- `redis:8-alpine`: image used for the temporary client container.
-- `redis-cli`: command run inside that container; it is the Redis command-line client.
-- `-h redis`: tells the client to connect to the hostname `redis`, which Docker's network DNS resolves to the Compose service named `redis`.
+### What this experiment proved
 
-The client was not starting a second Redis server. It was a separate container running the Redis client program and connecting to the Redis server in `compose-redis`.
+1. PostgreSQL wrote its database data to the mounted volume.
+2. `docker compose down` removed the container but retained the named volume.
+3. `docker compose up -d` created a new container and attached the existing named volume.
+4. The table and row survived container recreation.
 
-Inside the Redis prompt, we ran:
+**Key distinction:** Containers are replaceable. A named volume has an independent lifecycle and can preserve data across container recreation.
 
-```text
-PING
-SET project "personal-ci-platform"
-GET project
-```
+### Volume cleanup warning
 
-The responses were:
-
-```text
-PONG
-OK
-"personal-ci-platform"
-```
-
-`PONG` confirmed that a Redis server responded. The `--network` setting and the `redis` service hostname identify the intended Compose service endpoint. To independently inspect network membership while the temporary client is still running, use:
-
-```bash
-docker network inspect compose-demo_default
-```
-
-Look under `Containers` for the Compose Redis container and the temporary client container. The temporary client disappears from the network after it exits because it was started with `--rm`.
-
-### What this Compose exercise demonstrated
-
-1. A Compose YAML file describes the desired service configuration.
-2. `docker compose up -d` creates/starts the service and its project network; it does not build an image in this example.
-3. `docker compose ps` checks the status of the Compose-managed service.
-4. A separate client container can join the Compose network and reach Redis by service name.
-5. Redis commands `PING`, `SET`, and `GET` tested connectivity and basic key-value operations.
-
----
+- `docker compose down` removes Compose containers and the network but keeps named volumes by default.
+- `docker compose down -v` also removes the Compose project's declared named volumes and attached anonymous volumes.
+- Removing a volume deletes the data stored in it. Do not use `-v` when you intend to preserve the database.
 
 ## Progress (Docker Compose)
 
-- [x] Learned why Docker Compose is useful for managing related services.
-- [x] Learned basic YAML structure and indentation.
-- [x] Created a Compose file defining a Redis service.
-- [x] Validated the file with `docker compose config`.
-- [x] Started Redis with `docker compose up -d`.
-- [x] Checked the service with `docker compose ps`.
-- [x] Connected a temporary Redis CLI container to the Compose network.
-- [x] Tested Redis using `PING`, `SET`, and `GET`.
+- [x] Added PostgreSQL alongside Redis in the Compose project.
+- [x] Configured PostgreSQL initialization environment variables.
+- [x] Connected to PostgreSQL using `psql`.
+- [x] Configured a named volume for PostgreSQL data.
+- [x] Validated the volume mapping with `docker compose config`.
+- [x] Created a test table and inserted a row.
+- [x] Recreated the PostgreSQL container without deleting the named volume.
+- [x] Verified that the database record survived container recreation.
