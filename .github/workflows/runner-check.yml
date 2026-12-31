@@ -1,0 +1,30 @@
+
+name: Self-Hosted Runner Check
+
+on:
+  workflow_dispatch:
+
+jobs:
+  runner-check:
+    name: Verify Self-Hosted Runner
+    runs-on: self-hosted
+
+    steps:
+      - name: Display runner identity
+        run: |
+          echo "Runner user:"
+          whoami
+          echo "Hostname:"
+          hostname
+
+      - name: Display operating system
+        run: |
+          echo "Kernel:"
+          uname -a
+          echo "Operating system:"
+          cat /etc/os-release
+
+      - name: Check Docker availability
+        run: |
+          docker --version
+          docker compose version
