@@ -1,20 +1,22 @@
-# GitHub Actions: Self-Hosted Runner Setup
+# GitHub Actions: Self-Hosted Runner Setup and First Successful Job
 
-## Goal
+## Project
 
-Register and run a repository-level self-hosted GitHub Actions runner on Ubuntu running under WSL2.
-
-Repository: `Utkarshkumar29/personal-ci-platform`
-
-Runner name: `msi-ubuntu-wsl`
+**Repository:** `Utkarshkumar29/personal-ci-platform`  
+**Runner:** `msi-ubuntu-wsl`  
+**Environment:** Ubuntu 26.04.1 LTS running under WSL2  
+**Runner version:** `2.338.2`
 
 ## 1. What is a self-hosted runner?
 
 A GitHub Actions runner is an agent that receives workflow jobs from GitHub and executes their steps.
 
-With a GitHub-hosted runner, GitHub provides and manages the machine. With a self-hosted runner, we provide the machine and manage its environment. In this project, the runner process runs inside Ubuntu on WSL2.
+- With a **GitHub-hosted runner**, GitHub provides and manages the machine.
+- With a **self-hosted runner**, we provide the machine and manage its environment.
 
-High-level flow:
+In this project, the runner process runs inside Ubuntu on WSL2.
+
+### Job flow
 
 1. A workflow is triggered in GitHub.
 2. GitHub looks for an available runner whose labels match `runs-on`.
@@ -34,7 +36,15 @@ The runner was installed outside the project repository:
 
 Keeping it outside the repository prevents runner binaries, runtime files, logs, and job workspaces from becoming part of the project source code.
 
-## 3. Download and verify
+The project repository is separate:
+
+```text
+/home/ukyp2014/projects/personal-ci-platform
+```
+
+This distinction matters: workflow files live in the repository, but the runner executable is started from the runner installation directory.
+
+## 3. Download and verify the runner
 
 The runner package (version `2.338.2`) was downloaded from GitHub:
 
@@ -156,7 +166,14 @@ GitHub matches the requested label against available runners. Custom labels for 
 From the runner installation directory:
 
 ```bash
+cd ~/actions-runner
 ./run.sh
+```
+
+Or, from another directory:
+
+```bash
+cd ~/actions-runner && ./run.sh
 ```
 
 This starts the runner in the foreground. It connects to GitHub and waits for jobs. Keep this terminal open while the runner is expected to accept work.
@@ -175,16 +192,124 @@ The runner should appear as **Idle** when connected and waiting for work.
 
 Press `Ctrl+C` in the terminal to stop the foreground runner process. It will be unavailable until started again.
 
-## 9. Current environment and limitations
+## 9. First verification workflow
+
+The first workflow was created at:
+
+```text
+.github/workflows/runner-check.yml
+```
+
+Its purpose is to inspect the environment executing the job. It does not test application code or validate the repository's source code.
+
+Workflow:
+
+```yaml
+name: Self-Hosted Runner Check
+
+on:
+  workflow_dispatch:
+
+jobs:
+  runner-check:
+    name: Verify Self-Hosted Runner
+    runs-on: self-hosted
+
+    steps:
+      - name: Display runner identity
+        run: |
+          echo "Runner user:"
+          whoami
+          echo "Hostname:"
+          hostname
+
+      - name: Display operating system
+        run: |
+          echo "Kernel:"
+          uname -a
+          echo "Operating system:"
+          cat /etc/os-release
+
+      - name: Check Docker availability
+        run: |
+          docker --version
+          docker compose version
+```
+
+### Important workflow concepts
+
+| Configuration | Meaning |
+|---|---|
+| `workflow_dispatch` | Allows the workflow to be triggered manually |
+| `jobs` | Defines the work GitHub should execute |
+| `runs-on: self-hosted` | Selects a self-hosted runner |
+| `steps` | Commands executed sequentially |
+| `run` | Executes shell commands |
+
+`main` is the branch containing the workflow definition when it was manually triggered. The runner itself is not a branch; it is an execution agent registered with the repository.
+
+The workflow was manually triggered from:
+
+**Actions → Self-Hosted Runner Check → Run workflow → main**
+
+## 10. Successful execution: observed results
+
+The first run completed successfully. The GitHub Actions job showed a green success status.
+
+### Runner identity
+
+| Property | Observed result |
+|---|---|
+| Runner name | `msi-ubuntu-wsl` |
+| Runner version | `2.338.2` |
+| Runner group | `Default` |
+| Machine hostname | `MSI` |
+| Execution user | `ukyp2014` |
+
+### Operating system
+
+| Property | Observed result |
+|---|---|
+| OS | Ubuntu 26.04.1 LTS |
+| Kernel | `6.6.114.1-microsoft-standard-WSL2` |
+| Architecture shown by kernel | `x86_64` |
+
+The `microsoft-standard-WSL2` kernel identifier is evidence that the job ran inside the WSL2 Linux environment.
+
+### Docker availability
+
+The workflow successfully executed:
+
+```text
+Docker version 29.4.3, build 055a478
+Docker Compose version v5.1.4
+```
+
+This confirms that the runner process could access the Docker CLI and Docker Compose through the Docker Desktop WSL integration.
+
+### What this proves
+
+The successful workflow demonstrated that:
+
+1. GitHub could dispatch a job to the registered self-hosted runner.
+2. The runner executed commands on the Ubuntu WSL2 environment.
+3. The job ran under the Ubuntu user `ukyp2014`.
+4. The runner could access the Docker CLI and Docker Compose.
+5. The runner reported the job result back to GitHub.
+
+This was a runner/environment verification job, not yet a full application CI pipeline.
+
+## 11. Current environment and limitations
 
 - The runner executes inside Ubuntu on WSL2.
 - The Windows laptop and Ubuntu environment must be running for this runner to accept jobs.
 - This is a learning setup, not an always-on production runner.
 - The runner package and workspace are outside the Git repository.
-- Docker Desktop is integrated with Ubuntu WSL2, but Docker access from an actual workflow still needs to be tested.
+- Docker Desktop is integrated with Ubuntu WSL2.
 - The initial runner is repository-level and uses the default runner group and labels.
+- The runner is currently started in the foreground with `./run.sh`; it is not configured here as a persistent service.
 
-## 10. Security considerations
+## 12. Security considerations
 
 A self-hosted runner executes workflow code on a machine we manage. A workflow can run commands and access resources available to the runner's user.
 
@@ -198,15 +323,16 @@ Because this repository is public:
 
 Repository-level registration does not make untrusted workflow code safe. Workflow triggers, permissions, and the code being executed still matter.
 
-## 11. Next milestone
+## 13. Next milestone
 
-Create a small workflow that targets `runs-on: self-hosted` and reports basic information about the execution environment:
+Build a small sample application and create a more realistic CI workflow that:
 
-- Current user (`whoami`)
-- Linux kernel (`uname -a`)
-- Operating-system details (`cat /etc/os-release`)
-- Docker CLI availability (`docker --version`)
+1. Checks out source code.
+2. Sets up the required runtime.
+3. Installs dependencies.
+4. Runs linting and tests.
+5. Builds the application.
 
-Then verify that the job runs on `msi-ubuntu-wsl` and inspect the job logs.
+Then verify that these steps execute on `msi-ubuntu-wsl`.
 
-Only after this basic workflow works should the project move on to containerising runner environments and exploring ephemeral runners, Kubernetes, K3s, Helm, and Actions Runner Controller (ARC).
+Only after this basic CI pipeline works should the project move on to containerising runner environments and exploring ephemeral runners, Kubernetes, K3s, Helm, and Actions Runner Controller (ARC).
